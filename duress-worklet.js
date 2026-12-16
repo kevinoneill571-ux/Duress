@@ -1,0 +1,139 @@
+/* Duress — compressor engine (AudioWorklet).
+   Modelled on the behaviour of the classic EL8-style "distortion compressor":
+   fixed threshold driven by the Input knob, 8 ratio curves with their own knees,
+   a fast log-domain detector (so fast release rides the waveform and adds low-frequency distortion),
+   detector HP / band emphasis / stereo link, and Dist 2 / Dist 3 / audio HP colour stages.
+   Loads two ways: as an AudioWorklet module, or as a plain <script> (then it hands its own source to the page,
+   so index.html works straight from disk without a web server). */
+function duressEngine() {
+const RATIOS = [
+  // name,   ratio, knee dB, mode
+  ['1:1',    1,     0,  ''],
+  ['2:1',    2,     30, ''],      // very soft knee: starts compressing well below threshold
+  ['3:1',    3,     18, ''],
+  ['4:1',    4,     14, ''],
+  ['6:1',    6,     10, ''],
+  ['10:1',   10,    8,  'opto'],  // two-stage, program-dependent release
+  ['20:1',   20,    4,  ''],
+  ['NUKE',   1000,  0,  'nuke'],  // brick wall
+  ['BRIT',   20,    2,  'brit'],  // all-buttons-in: over-compresses big peaks, extra grit
+];
+const THRESH = -14;                 // dBFS after the Input gain (fixed, like the hardware)
+
+const db2lin = d => Math.pow(10, d / 20);
+const knobDb = k => (k <= 0 ? -Infinity : 6 * (k - 5)); // 5 = unity, 10 = +30 dB, 0 = off
+
+// RBJ biquads
+function biquad(type, f, q, gainDb, fs) {
+  const w = 2 * Math.PI * f / fs, c = Math.cos(w), s = Math.sin(w), al = s / (2 * q);
+  let b0, b1, b2, a0, a1, a2;
+  if (type === 'hp') { b0 = (1 + c) / 2; b1 = -(1 + c); b2 = b0; a0 = 1 + al; a1 = -2 * c; a2 = 1 - al; }
+  else { // peak
+    const A = Math.pow(10, gainDb / 40);
+    b0 = 1 + al * A; b1 = -2 * c; b2 = 1 - al * A; a0 = 1 + al / A; a1 = -2 * c; a2 = 1 - al / A;
+  }
+  return [b0 / a0, b1 / a0, b2 / a0, a1 / a0, a2 / a0];
+}
+const newState = () => [0, 0, 0, 0];
+function run(co, st, x) {
+  const y = co[0] * x + co[1] * st[0] + co[2] * st[1] - co[3] * st[2] - co[4] * st[3];
+  st[1] = st[0]; st[0] = x; st[3] = st[2]; st[2] = y;
+  return y;
+}
+
+class DuressProcessor extends AudioWorkletProcessor {
+  constructor() {
+    super();
+    this.p = { input: 5, attack: 5, release: 5, output: 5, ratio: 3, hp: false, band: false, link: true,
+               dist: 0 /* 0 none, 2, 3 */, audioHp: false, active: true };
+    this.ch = [0, 1].map(() => ({ dHp: newState(), dBand: newState(), aHp: newState(),
+      env: 0, slow: 0, dcx: 0, dcy: 0 }));
+    this.gIn = 1; this.gOut = 1;
+    this.meterGr = 0; this.meterOut = 0; this.meterIn = 0; this.count = 0;
+    this.port.onmessage = e => { Object.assign(this.p, e.data); this.coefs(); };
+    this.coefs();
+  }
+  coefs() {
+    const fs = sampleRate, p = this.p;
+    this.cDetHp = biquad('hp', 100, 0.707, 0, fs);
+    this.cBand = biquad('peak', 6800, 1.0, 6, fs);
+    this.cAudHp = biquad('hp', 80, 0.707, 0, fs);
+    // Attack 0–10: 50 µs … 30 ms. Release 0–10: 50 ms … 3.5 s (log tapers)
+    this.atkT = 0.00005 * Math.pow(600, p.attack / 10);
+    this.relT = 0.05 * Math.pow(70, p.release / 10);
+    const r = RATIOS[p.ratio];
+    this.R = r[1]; this.W = r[2]; this.mode = r[3];
+    const tc = t => 1 - Math.exp(-1 / (t * fs));
+    this.aA = tc(this.mode === 'nuke' ? Math.min(this.atkT, 0.0005) : this.atkT);
+    this.aR = tc(this.mode === 'opto' ? this.relT * 0.4 : this.relT);
+    this.aSlowUp = tc(0.4); this.aSlowDn = tc(this.relT * 5);
+    this.inT = db2lin(knobDb(p.input)); this.outT = db2lin(knobDb(p.output));
+    this.aDc = 1 - Math.exp(-2 * Math.PI * 8 / fs);
+    this.aG = tc(0.02);
+  }
+  computer(lvl) {
+    const over = lvl - THRESH, R = this.R, W = this.W, s = 1 - 1 / R;
+    let gr;
+    if (W > 0 && 2 * Math.abs(over) <= W) gr = s * (over + W / 2) ** 2 / (2 * W);
+    else gr = over > 0 ? s * over : 0;
+    if (this.mode === 'brit' && over > 6) gr += (over - 6) * 0.3; // big peaks pushed past flat
+    return gr;
+  }
+  process(inputs, outputs) {
+    const inp = inputs[0], out = outputs[0];
+    if (!out.length) return true;
+    const n = out[0].length, nc = out.length, p = this.p;
+    const src = c => (inp.length ? inp[Math.min(c, inp.length - 1)] : null);
+    const lvl = [0, 0], xs = [0, 0];
+    let grMax = 0, outPk = 0, inPk = 0;
+    for (let i = 0; i < n; i++) {
+      this.gIn += (this.inT - this.gIn) * this.aG;
+      this.gOut += (this.outT - this.gOut) * this.aG;
+      for (let c = 0; c < nc; c++) {
+        const s = src(c); const raw = s ? s[i] : 0;
+        if (Math.abs(raw) > inPk) inPk = Math.abs(raw);
+        const x = raw * this.gIn; xs[c] = x;
+        const st = this.ch[c];
+        let d = x;
+        if (p.hp) d = run(this.cDetHp, st.dHp, d);
+        if (p.band) d = run(this.cBand, st.dBand, d);
+        lvl[c] = 20 * Math.log10(Math.abs(d) + 1e-9);
+      }
+      if (p.link && nc > 1) lvl[0] = lvl[1] = Math.max(lvl[0], lvl[1]);
+      for (let c = 0; c < nc; c++) {
+        const st = this.ch[c], s = src(c), raw = s ? s[i] : 0;
+        if (!p.active) { out[c][i] = raw; continue; }
+        const target = this.computer(lvl[c]);
+        st.env += (target - st.env) * (target > st.env ? this.aA : this.aR);
+        let gr = st.env;
+        if (this.mode === 'opto') { // slow memory: the more and longer it compresses, the longer the tail
+          st.slow += (st.env * 0.75 - st.slow) * (st.env * 0.75 > st.slow ? this.aSlowUp : this.aSlowDn);
+          gr = Math.max(st.env, st.slow);
+        }
+        if (gr > grMax) grMax = gr;
+        let y = xs[c] * db2lin(-gr);
+        if (p.audioHp) y = run(this.cAudHp, st.aHp, y);
+        // colour stages: harmonic level rises with signal level, like the hardware
+        if (p.dist === 2) y = y + 0.14 * Math.min(y * y, 2.5);
+        if (p.dist === 3 || this.mode === 'brit') { const g = this.mode === 'brit' && p.dist !== 3 ? 1.25 : 1.15; y = Math.tanh(g * y) / g; }
+        if (p.dist === 2) { // DC blocker for the even-order stage
+          const hp = y - st.dcx + (1 - this.aDc) * st.dcy; st.dcx = y; st.dcy = hp; y = hp;
+        }
+        y *= this.gOut;
+        out[c][i] = y;
+        if (Math.abs(y) > outPk) outPk = Math.abs(y);
+      }
+    }
+    this.meterGr = Math.max(this.meterGr, grMax);
+    this.meterOut = Math.max(this.meterOut, outPk); this.meterIn = Math.max(this.meterIn, inPk);
+    if (++this.count >= 12) {
+      this.port.postMessage({ gr: p.active ? this.meterGr : 0, out: this.meterOut, inp: this.meterIn });
+      this.count = 0; this.meterGr = 0; this.meterOut = 0; this.meterIn = 0;
+    }
+    return true;
+  }
+}
+registerProcessor('duress', DuressProcessor);
+}
+if (typeof registerProcessor === 'function') duressEngine();
+else window.DURESS_WORKLET_SRC = '(' + duressEngine.toString() + ')()';
