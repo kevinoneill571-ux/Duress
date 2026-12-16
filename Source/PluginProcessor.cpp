@@ -19,7 +19,8 @@ APVTS::ParameterLayout DuressProcessor::createLayout()
     knob ("attack", "Attack", 0.0f, 6.0f, [timeText] (float k) { return timeText (duress::attackSeconds (k)); });
     knob ("release", "Release", 0.5f, 3.5f, [timeText] (float k) { return timeText (duress::releaseSeconds (k)); });
     knob ("output", "Output", 0.0f, 5.0f, dbText);
-    knob ("grit", "Grit", 0.0f, 0.0f, [] (float k) { return k <= 0.0f ? String ("Off") : "+" + String (duress::gritDriveDb (k), 1) + " dB drive"; });
+    knob ("grit", "Grit", 0.0f, 0.0f, [] (float k) { return k <= 0.0f ? String ("Off") : String (k, 1); });
+    l.add (std::make_unique<AudioParameterChoice> (ParameterID { "gritType", 1 }, "Grit Type", StringArray { "Drive", "Fuzz", "Crush" }, 0));
     l.add (std::make_unique<AudioParameterFloat> (ParameterID { "mix", 1 }, "Mix", NormalisableRange<float> (0.0f, 100.0f, 0.1f), 100.0f,
                                                   AudioParameterFloatAttributes().withStringFromValueFunction ([] (float v, int) { return String (roundToInt (v)) + " %"; })));
 
@@ -61,6 +62,7 @@ duress::Params DuressProcessor::readParams() const
     p.audioHp = v ("audioHp") > 0.5f;
     p.active = v ("active") > 0.5f;
     p.grit = v ("grit");
+    p.gritType = (int) v ("gritType");
     p.mix = v ("mix");
     return p;
 }
@@ -90,18 +92,19 @@ namespace
 struct Preset
 {
     const char* name;
-    float input, attack, release, output; int ratio; bool detHp, detBand, link; int dist; bool audioHp; float grit, mix;
+    float input, attack, release, output; int ratio; bool detHp, detBand, link; int dist; bool audioHp; float grit; int gritType; float mix;
 };
 // ratio: 0 1:1, 1 2:1, 2 3:1, 3 4:1, 4 6:1, 5 10:1, 6 20:1, 7 NUKE, 8 BRIT · dist: 0 off, 1 Dist 2, 2 Dist 3
+// grit type: 0 DRIVE, 1 FUZZ, 2 CRUSH
 const Preset kPresets[] = {
-    { "Drum Bus",          5.0f, 6.0f, 3.5f, 5.0f, 3, true,  false, true, 0, false, 0.0f, 100.0f },
-    { "Kick Punch",        6.0f, 7.0f, 2.5f, 4.5f, 4, false, false, true, 1, false, 2.0f, 100.0f },
-    { "Snare Crack",       6.5f, 6.5f, 3.0f, 4.5f, 3, true,  false, true, 2, false, 3.0f, 100.0f },
-    { "Room Smash",        8.5f, 1.0f, 2.0f, 3.5f, 7, true,  false, true, 2, false, 4.0f, 100.0f },
-    { "Parallel Smash",    8.0f, 3.0f, 2.5f, 5.5f, 6, true,  false, true, 1, false, 3.0f, 40.0f },
-    { "Overheads Tame",    5.5f, 4.0f, 4.0f, 5.0f, 2, true,  true,  true, 0, false, 0.0f, 100.0f },
-    { "Brit Crush",        7.5f, 2.0f, 1.5f, 4.0f, 8, true,  false, true, 0, false, 5.0f, 60.0f },
-    { "Dirty Break",       7.0f, 5.0f, 2.0f, 4.5f, 5, true,  false, true, 2, true,  6.0f, 100.0f },
+    { "Drum Bus",          5.0f, 6.0f, 3.5f, 5.0f, 3, true,  false, true, 0, false, 0.0f, 0, 100.0f },
+    { "Kick Punch",        6.0f, 7.0f, 2.5f, 4.5f, 4, false, false, true, 1, false, 2.5f, 0, 100.0f },
+    { "Snare Crack",       6.5f, 6.5f, 3.0f, 4.5f, 3, true,  false, true, 2, false, 4.0f, 0, 100.0f },
+    { "Room Smash",        8.5f, 1.0f, 2.0f, 3.5f, 7, true,  false, true, 2, false, 4.0f, 1, 100.0f },
+    { "Parallel Smash",    8.0f, 3.0f, 2.5f, 5.5f, 6, true,  false, true, 1, false, 5.0f, 0, 40.0f },
+    { "Overheads Tame",    5.5f, 4.0f, 4.0f, 5.0f, 2, true,  true,  true, 0, false, 0.0f, 0, 100.0f },
+    { "Brit Crush",        7.5f, 2.0f, 1.5f, 4.0f, 8, true,  false, true, 0, false, 3.0f, 1, 60.0f },
+    { "Dirty Break",       7.0f, 5.0f, 2.0f, 4.5f, 5, true,  false, true, 2, true,  6.0f, 2, 100.0f },
 };
 } // namespace
 
@@ -123,7 +126,7 @@ void DuressProcessor::setCurrentProgram (int i)
     };
     set ("input", p.input); set ("attack", p.attack); set ("release", p.release); set ("output", p.output);
     set ("ratio", (float) p.ratio); set ("detHp", p.detHp); set ("detBand", p.detBand); set ("link", p.link);
-    set ("dist", (float) p.dist); set ("audioHp", p.audioHp); set ("grit", p.grit); set ("mix", p.mix);
+    set ("dist", (float) p.dist); set ("audioHp", p.audioHp); set ("grit", p.grit); set ("gritType", (float) p.gritType); set ("mix", p.mix);
 }
 
 juce::AudioProcessorEditor* DuressProcessor::createEditor() { return new DuressEditor (*this); }

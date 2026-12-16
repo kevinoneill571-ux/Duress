@@ -26,10 +26,14 @@ The colour stage runs 2x oversampled, so the plug-in reports 63 samples of laten
 - **Gain reduction** LEDs: 1 2 3 4 6 10 15 20 dB.
 - **DET** button: HP (100 Hz sidechain high-pass) · BAND (+6 dB at 6.8 kHz in the sidechain, for de-essing) · LINK (stereo link), in every combination.
 - **AUDIO** button: DIST 2 (even harmonics, tube-like) · DIST 3 (odd harmonics, tape-like) · HP (80 Hz audio high-pass), and HP with either Dist.
-- **Grit** 0–10 (output section): output saturation for dirty drums. An asymmetric soft clip with up to +12 dB of drive. Signal at the compressor's working level stays about level, peaks flatten and quiet tails (room, ghost notes) come up a few dB. Only the added harmonics are rolled off above ~9 kHz, so it adds body and crunch without fizz. 0 = completely clean.
+- **Grit** 0–10 and its **TYPE** button (output section): dirt for drums, from a little to a lot. 0 = completely clean.
+  - **DRIVE**: two-stage tube-style overdrive, up to +24 dB.
+  - **FUZZ**: hard, asymmetric clipping, up to +30 dB, its fizz rolled off above ~6.5 kHz.
+  - **CRUSH**: sampler-style lo-fi: a little drive, then bit depth down to 5 bits and sample rate down to 1/8 (6 kHz at 48 kHz).
+  Every type is level-matched by RMS at the compressor's working level (-14 dBFS), so turning it up adds dirt rather than volume; quiet tails (room, ghost notes) come up as it drives harder.
 - **Mix** 0–100 %: parallel ("New York") compression against the latency-matched dry signal.
 - **Output** 0–10, **IN** (hard-wire bypass).
-- **Presets** (plug-in): Drum Bus (the default), Kick Punch, Snare Crack, Room Smash, Parallel Smash, Overheads Tame, Brit Crush, Dirty Break.
+- **Presets** (plug-in): Drum Bus (the default), Kick Punch, Snare Crack, Room Smash, Parallel Smash, Overheads Tame, Brit Crush, Dirty Break (Crush).
 
 Defaults are set for drums: attack 6 (~2.3 ms, so some transient gets through), release 3.5 (~220 ms), 4:1, detector HP on (the kick doesn't pump the whole kit).
 

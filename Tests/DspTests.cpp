@@ -106,25 +106,51 @@ int main()
         const double opto = tail (5), plain = tail (6);
         check (opto > 2 * plain, "10:1 opto tail % vs 20:1 (300 ms after)", opto, 2 * plain);
     }
-    // GRIT: off is exactly clean; on adds 2nd and 3rd harmonics, keeps quiet levels, clips loud transients
+    // GRIT: off is exactly clean; DRIVE, FUZZ and CRUSH each add real dirt while staying level-matched
     {
+        auto rmsDb = [] (const std::vector<float>& x) { double e = 0; const size_t n0 = x.size() / 2; for (size_t i = n0; i < x.size(); ++i) e += x[i] * x[i]; return 10 * std::log10 (e / (double) (x.size() - n0) + 1e-20); };
+        // share of the output that is not the fundamental, in %
+        auto dirt = [&] (const std::vector<float>& x, double f) { const double h1 = harmonic (x, f, 1); const double tot = std::pow (10.0, rmsDb (x) / 10.0); return 100.0 * std::sqrt (std::max (0.0, tot - h1 * h1 / 2) / tot); };
         auto p = base; p.ratio = 0;
         auto clean = run (p, -6, 500);
-        p.grit = 5; auto g = run (p, -6, 500);
-        const double h1 = harmonic (g.out, 500, 1), h2 = harmonic (g.out, 500, 2), h3 = harmonic (g.out, 500, 3);
-        check (harmonic (clean.out, 500, 2) / harmonic (clean.out, 500, 1) < 0.001, "grit 0: 2nd harmonic % below 0.1", 100 * harmonic (clean.out, 500, 2) / harmonic (clean.out, 500, 1), 0.1);
-        check (h2 / h1 > 0.01 && h3 / h1 > 0.01, "grit 5: 2nd and 3rd both above 1 % (3rd shown)", 100 * h3 / h1, 1);
-        p.grit = 10; auto quiet = run (p, -30, 500).peakDb;
-        check (quiet > -30 && quiet < -26, "grit 10 lifts quiet tails a little", quiet, -27);
-        auto working = run (p, -14, 500).peakDb;
-        check (std::abs (working - -14) < 1.5, "grit 10 keeps the working level", working, -14);
-        auto loud = run (p, 0, 500).peakDb;
-        check (loud < -4, "grit 10 flattens a 0 dBFS peak", loud, -4);
-        p.grit = 3; auto hf = run (p, -6, 9000);
-        const double a1 = harmonic (hf.out, 9000, 1), a2 = harmonic (hf.out, 9000, 2);
-        check (a2 / a1 < h2 / h1, "grit harmonics rolled off up top (9 kHz 2nd %)", 100 * a2 / a1, 100 * h2 / h1);
-        p.grit = 10; p.ratio = 8; p.input = 10; p.output = 10;
-        check (run (p, 0, 50, 0.5).finite, "grit at extremes stays finite", 1, 1);
+        check (dirt (clean.out, 500) < 0.1, "grit 0: dirt % below 0.1", dirt (clean.out, 500), 0.1);
+        const char* names[] = { "DRIVE", "FUZZ", "CRUSH" };
+        const double want5[] = { 8, 12, 3 }, want10[] = { 25, 30, 12 };  // the old single grit: ~3 % at 5
+        for (int t = 0; t < 3; ++t)
+        {
+            p.gritType = t;
+            p.grit = 5; auto g5 = run (p, -14, 500);
+            p.grit = 10; auto g10 = run (p, -14, 500);
+            char a[80], b[80], c[80];
+            std::snprintf (a, sizeof a, "%s 5: dirt %% at -14 dBFS", names[t]);
+            std::snprintf (b, sizeof b, "%s 10: dirt %% at -14 dBFS", names[t]);
+            std::snprintf (c, sizeof c, "%s 10: RMS level change dB", names[t]);
+            check (dirt (g5.out, 500) > want5[t], a, dirt (g5.out, 500), want5[t]);
+            check (dirt (g10.out, 500) > want10[t], b, dirt (g10.out, 500), want10[t]);
+            const double change = rmsDb (g10.out) - rmsDb (run (base, -14, 500).out);
+            check (std::abs (change) < 3.0, c, change, 0);
+            p.ratio = 8; p.input = 10; p.output = 10;
+            std::snprintf (a, sizeof a, "%s at extremes stays finite", names[t]);
+            check (run (p, 0, 50, 0.5).finite, a, 1, 1);
+            p.ratio = 0; p.input = 5; p.output = 5;
+        }
+        {
+            auto q = base; q.ratio = 0; q.grit = 5; q.gritType = 0; const double dd = dirt (run (q, -14, 500).out, 500);
+            q.gritType = 1; const double fd = dirt (run (q, -14, 500).out, 500);
+            check (fd > dd, "FUZZ is dirtier than DRIVE at the same setting", fd, dd);
+        }
+        // DRIVE squashes loud peaks and lifts quiet tails, without going wild
+        p.gritType = 0; p.grit = 10;
+        auto quiet = run (p, -30, 500).peakDb, loud = run (p, 0, 500).peakDb;
+        check (quiet > -30 && quiet < -18, "DRIVE 10 lifts quiet tails (at most 12 dB)", quiet, -18);
+        check (loud < -4, "DRIVE 10 flattens a 0 dBFS peak", loud, -4);
+        p.gritType = 1; auto fq = run (p, -30, 500).peakDb;
+        check (fq > -30 && fq < -16, "FUZZ 10 lifts quiet tails (at most 14 dB)", fq, -16);
+        // FUZZ's fizz is rolled off: 2nd harmonic of a 7 kHz tone is far below that of a 500 Hz one
+        p.gritType = 1; p.grit = 6;
+        auto lo = run (p, -14, 500), hi = run (p, -14, 7000);
+        const double rlo = harmonic (lo.out, 500, 2) / harmonic (lo.out, 500, 1), rhi = harmonic (hi.out, 7000, 2) / harmonic (hi.out, 7000, 1);
+        check (rhi < rlo * 0.6, "FUZZ fizz rolled off (7 kHz 2nd %)", 100 * rhi, 60 * rlo);
     }
     // MIX: 0 % = dry, 50 % sits between, 100 % = fully compressed
     {

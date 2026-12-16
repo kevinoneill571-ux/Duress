@@ -3,7 +3,7 @@
    fixed threshold driven by the Input knob, 8 ratio curves with their own knees,
    a fast log-domain detector (so fast release rides the waveform and adds low-frequency distortion),
    detector HP / band emphasis / stereo link, and Dist 2 / Dist 3 / audio HP colour stages.
-   For drums: GRIT (output soft clip, up to +12 dB drive, its harmonics rolled off above ~9 kHz) and MIX (parallel).
+   For drums: GRIT (DRIVE overdrive, FUZZ hard clip or CRUSH bit/rate reduction, level-matched, fizz rolled off) and MIX (parallel).
    Loads two ways: as an AudioWorklet module, or as a plain <script> (then it hands its own source to the page,
    so index.html works straight from disk without a web server). */
 function duressEngine() {
@@ -23,6 +23,19 @@ const THRESH = -14;                 // dBFS after the Input gain (fixed, like th
 
 const db2lin = d => Math.pow(10, d / 20);
 const knobDb = k => (k <= 0 ? -Infinity : 6 * (k - 5)); // 5 = unity, 10 = +30 dB, 0 = off
+// GRIT types (same as Source/DuressDSP.h): 0 DRIVE up to +24 dB, 1 FUZZ up to +30 dB, 2 CRUSH up to +8 dB then bits/rate down
+const gritDriveDb = (k, t) => (t === 1 ? 3.0 : t === 2 ? 0.8 : 2.4) * k;
+const fuzzClip = v => v / Math.pow(1 + Math.pow(Math.abs(v), 4), 0.25);
+const gritShape = (u, t) => t === 1 ? fuzzClip(u + 0.35) - fuzzClip(0.35)
+  : Math.tanh(1.6 * (Math.tanh(u + 0.25) - Math.tanh(0.25))) / 1.6;
+// make-up keeping a -14 dBFS sine at the same RMS, tabulated over the knob
+const GRIT_MAKEUP = [0, 1, 2].map(t => Array.from({ length: 201 }, (_, i) => {
+  const d = db2lin(gritDriveDb(i / 20, t)), N = 64, ys = []; let eIn = 0, mean = 0, eOut = 0;
+  for (let j = 0; j < N; j++) { const x = 0.2 * Math.sin(2 * Math.PI * (j + 0.5) / N); ys.push(gritShape(d * x, t)); mean += ys[j] / N; eIn += x * x; }
+  for (const y of ys) eOut += (y - mean) ** 2;
+  return Math.sqrt(eIn / Math.max(1e-18, eOut));
+}));
+const gritMakeup = (k, t) => { const x = Math.min(10, Math.max(0, k)) * 20, i = Math.min(199, Math.floor(x)); return GRIT_MAKEUP[t][i] + (GRIT_MAKEUP[t][i + 1] - GRIT_MAKEUP[t][i]) * (x - i); };
 
 // RBJ biquads
 function biquad(type, f, q, gainDb, fs) {
@@ -46,9 +59,9 @@ class DuressProcessor extends AudioWorkletProcessor {
   constructor() {
     super();
     this.p = { input: 5, attack: 5, release: 5, output: 5, ratio: 3, hp: false, band: false, link: true,
-               dist: 0 /* 0 none, 2, 3 */, audioHp: false, active: true, grit: 0, mix: 10 /* 0–10 = 0–100 % */ };
+               dist: 0 /* 0 none, 2, 3 */, audioHp: false, active: true, grit: 0, gritType: 0, mix: 10 /* 0–10 = 0–100 % */ };
     this.ch = [0, 1].map(() => ({ dHp: newState(), dBand: newState(), aHp: newState(),
-      env: 0, slow: 0, dcx: 0, dcy: 0, glp: 0, gdcx: 0, gdcy: 0 }));
+      env: 0, slow: 0, dcx: 0, dcy: 0, glp: 0, gdcx: 0, gdcy: 0, ph: 0, held: 0 }));
     this.gGrit = 0; this.wm = 1;
     this.gIn = 1; this.gOut = 1;
     this.meterGr = 0; this.meterOut = 0; this.meterIn = 0; this.count = 0;
@@ -71,7 +84,8 @@ class DuressProcessor extends AudioWorkletProcessor {
     this.aSlowUp = tc(0.4); this.aSlowDn = tc(this.relT * 5);
     this.inT = db2lin(knobDb(p.input)); this.outT = db2lin(knobDb(p.output));
     this.aDc = 1 - Math.exp(-2 * Math.PI * 8 / fs);
-    this.aGritLp = 1 - Math.exp(-2 * Math.PI * 9000 / fs);
+    this.gType = Math.max(0, Math.min(2, p.gritType | 0));
+    this.aGritLp = 1 - Math.exp(-2 * Math.PI * [10000, 6500, 16000][this.gType] / fs);
     this.gritT = Math.max(0, Math.min(10, p.grit)); this.mixT = Math.max(0, Math.min(10, p.mix)) / 10;
     this.aG = tc(0.02);
   }
@@ -95,7 +109,7 @@ class DuressProcessor extends AudioWorkletProcessor {
       this.gOut += (this.outT - this.gOut) * this.aG;
       this.gGrit += (this.gritT - this.gGrit) * this.aG;
       this.wm += (this.mixT - this.wm) * this.aG;
-      const gd = Math.pow(10, 1.2 * this.gGrit / 20), gw = Math.min(1, this.gGrit / 1.5);
+      const gt = this.gType, gd = db2lin(gritDriveDb(this.gGrit, gt)), gw = Math.min(1, this.gGrit), gm = gritMakeup(this.gGrit, gt), ga = this.gGrit / 10;
       for (let c = 0; c < nc; c++) {
         const s = src(c); const raw = s ? s[i] : 0;
         if (Math.abs(raw) > inPk) inPk = Math.abs(raw);
@@ -126,8 +140,13 @@ class DuressProcessor extends AudioWorkletProcessor {
         if (p.dist === 2) { // DC blocker for the even-order stage
           const hp = y - st.dcx + (1 - this.aDc) * st.dcy; st.dcx = y; st.dcy = hp; y = hp;
         }
-        if (this.gGrit > 1e-4) { // GRIT: asymmetric soft clip, level-matched at the working level; only its harmonics are low-passed
-          const tb = Math.tanh(0.2), sat = (Math.tanh(gd * y + 0.2) - tb) / Math.pow(gd * (1 - tb * tb), 0.82);
+        if (this.gGrit > 1e-4) { // GRIT: level-matched at the working level; only its added harmonics are low-passed
+          let sat = gritShape(gd * y, gt) * gm;
+          if (gt === 2) { // CRUSH: 16 -> 5 bits, sample rate down to 1/8, sample and hold
+            const hold = Math.pow(8, ga), q = Math.pow(2, 15 - 11 * ga);
+            if ((st.ph += 1) >= hold) { st.ph -= hold; st.held = Math.round(sat * q) / q; }
+            sat = st.held;
+          }
           st.glp += ((sat - y) - st.glp) * this.aGritLp;
           const yy = y + gw * st.glp, hp = yy - st.gdcx + (1 - this.aDc) * st.gdcy; st.gdcx = yy; st.gdcy = hp; y = hp;
         }

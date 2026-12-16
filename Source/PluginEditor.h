@@ -58,7 +58,7 @@ struct InButton : juce::Component
     bool on = true, down = false;
 };
 
-/** The faceplate, drawn at its natural 1400 x 300 and scaled by the editor. */
+/** The faceplate, drawn at its natural 1510 x 300 and scaled by the editor. */
 struct Panel : juce::Component, private juce::Timer
 {
     explicit Panel (DuressProcessor&);
@@ -66,7 +66,7 @@ struct Panel : juce::Component, private juce::Timer
     void paint (juce::Graphics&) override;
     void resized() override;
 
-    static constexpr int W = 1400, H = 300;
+    static constexpr int W = 1510, H = 300;
 
 private:
     void timerCallback() override;
@@ -78,7 +78,7 @@ private:
     Look look;
     Knob input, attack, release, grit, mix, output;
     juce::ComboBox presets;
-    Cycler ratio, det, audio;
+    Cycler ratio, det, audio, gritType;
     InButton inButton;
     float grShown = 0.0f;
     std::vector<float> presetSnapshot;

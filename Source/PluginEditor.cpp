@@ -169,7 +169,8 @@ Panel::Panel (DuressProcessor& p)
       output (p, "output", "OUTPUT", 142),
       ratio ({ "NUKE", "20:1", "10:1", "6:1", "4:1", "3:1", "2:1", "1:1" }, "RATIO", Cycler::Layout::buttonBelow),
       det ({ "HP", "BAND", "LINK" }, "DET", Cycler::Layout::buttonLeft),
-      audio ({ "DIST 2", "DIST 3", "HP" }, "AUDIO", Cycler::Layout::buttonLeft)
+      audio ({ "DIST 2", "DIST 3", "HP" }, "AUDIO", Cycler::Layout::buttonLeft),
+      gritType ({ "DRIVE", "FUZZ", "CRUSH" }, "TYPE", Cycler::Layout::buttonBelow)
 {
     for (auto* k : { &input, &attack, &release, &grit, &mix, &output }) { k->slider.setLookAndFeel (&look); addAndMakeVisible (k); }
 
@@ -225,9 +226,14 @@ Panel::Panel (DuressProcessor& p)
         else set ("dist", (int) get ("dist") == i + 1 ? 0.0f : (float) (i + 1));
     };
 
+    // GRIT TYPE: DRIVE, FUZZ, CRUSH
+    gritType.lit = [this] { const int t = (int) get ("gritType"); return std::vector<bool> { t == 0, t == 1, t == 2 }; };
+    gritType.step = [this] (int d) { set ("gritType", (float) (((int) get ("gritType") + d + 3) % 3)); };
+    gritType.pick = [this] (int i) { set ("gritType", (float) i); };
+
     inButton.onClick = [this] { set ("active", get ("active") > 0.5f ? 0.0f : 1.0f); };
 
-    for (auto* c : std::initializer_list<Component*> { &ratio, &det, &audio, &inButton }) addAndMakeVisible (c);
+    for (auto* c : std::initializer_list<Component*> { &ratio, &det, &audio, &gritType, &inButton }) addAndMakeVisible (c);
     setSize (W, H);
     startTimerHz (30);
 }
@@ -265,9 +271,10 @@ void Panel::resized()
     det.setBounds (760, 90, 140, 45);
     audio.setBounds (760, 160, 140, 45);
     grit.setBounds (918, 80, 120, 180);
-    mix.setBounds (1040, 80, 120, 180);
-    output.setBounds (1172, 62, 150, 200);
-    inButton.setBounds (1326, 110, 50, 62);
+    gritType.setBounds (1040, 112, 80, 95);
+    mix.setBounds (1124, 80, 120, 180);
+    output.setBounds (1262, 62, 150, 200);
+    inButton.setBounds (1406, 110, 50, 62);
     presets.setBounds (W - 300, 18, 180, 24);
 }
 
@@ -335,11 +342,11 @@ void Panel::paint (Graphics& g)
 
     // separators
     g.setColour (Colours::white.withAlpha (0.07f));
-    for (int x : { 516, 742, 906, 1164 }) g.drawVerticalLine (x, 70.0f, 250.0f);
+    for (int x : { 516, 742, 906, 1252 }) g.drawVerticalLine (x, 70.0f, 250.0f);
     // the drum section's own label
     g.setColour (kDim);
     g.setFont (font (8.5f).withExtraKerningFactor (0.2f));
-    g.drawText ("OUTPUT GRIT  /  PARALLEL", 918, 62, 242, 14, Justification::centred);
+    g.drawText ("OUTPUT GRIT  /  PARALLEL", 918, 62, 326, 14, Justification::centred);
 }
 } // namespace duress::ui
 
@@ -348,7 +355,7 @@ DuressEditor::DuressEditor (DuressProcessor& p) : AudioProcessorEditor (p), pane
 {
     addAndMakeVisible (panel);
     setResizable (true, true);
-    setResizeLimits (700, 150, 2100, 450);
+    setResizeLimits (755, 150, 2265, 450);
     if (auto* c = getConstrainer()) c->setFixedAspectRatio ((double) duress::ui::Panel::W / duress::ui::Panel::H);
     setSize (duress::ui::Panel::W, duress::ui::Panel::H);
 }

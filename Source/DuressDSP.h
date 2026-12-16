@@ -2,8 +2,8 @@
 // Fixed threshold driven by the Input knob, 9 ratio curves (each with its own knee), a fast log-domain
 // detector (fast release rides the waveform and adds low-frequency distortion, as on the hardware),
 // detector HP / band emphasis / stereo link, and Dist 2 / Dist 3 / audio HP colour stages.
-// Two additions for drums: GRIT (output saturation that clips transients and thickens the body, its fizz
-// rolled off above ~9 kHz, up to +12 dB of drive) and MIX (parallel compression against the latency-matched dry signal).
+// Two additions for drums: GRIT (output dirt: DRIVE overdrive, FUZZ hard clip or CRUSH bit/rate reduction,
+// level-matched, its fizz rolled off) and MIX (parallel compression against the latency-matched dry signal).
 // The colour stage runs 2x oversampled (KobDSP Oversampler) so its harmonics do not alias.
 // Header-only, no JUCE: the tests and the plug-in share it. Same maths as web/duress-worklet.js.
 #pragma once
@@ -39,7 +39,54 @@ inline double knobToDb (double k) { return 6.0 * (k - 5.0); }                  /
 inline double knobToGain (double k) { return k <= 0.0 ? 0.0 : std::pow (10.0, knobToDb (k) / 20.0); }
 inline double attackSeconds (double k) { return 0.00005 * std::pow (600.0, k / 10.0); } // 50 µs … 30 ms
 inline double releaseSeconds (double k) { return 0.05 * std::pow (70.0, k / 10.0); }    // 50 ms … 3.5 s
-inline double gritDriveDb (double k) { return 1.2 * k; }                                 // 0 … +12 dB into the clipper
+// GRIT types: 0 DRIVE (two-stage tube overdrive, up to +24 dB), 1 FUZZ (hard asymmetric clip, up to +30 dB),
+// 2 CRUSH (bit and sample-rate reduction with a little drive, up to +8 dB)
+inline double gritDriveDb (double k, int type) { return (type == 1 ? 3.0 : type == 2 ? 0.8 : 2.4) * k; }
+inline double gritShape (double u, int type)
+{
+    if (type == 1)
+    {
+        constexpr double b = 0.35;
+        auto clip = [] (double v) { return v / std::pow (1.0 + std::pow (std::abs (v), 4.0), 0.25); };
+        return clip (u + b) - clip (b);
+    }
+    const double s1 = std::tanh (u + 0.25) - std::tanh (0.25);
+    return std::tanh (1.6 * s1) / 1.6;
+}
+/** Make-up that keeps a -14 dBFS sine (peak 0.2) at the same RMS through the shaper. */
+inline double gritMakeupExact (double d, int type)
+{
+    constexpr double xr = 0.2;
+    constexpr int N = 64;
+    double eIn = 0, eOut = 0, mean = 0;
+    double ys[N];
+    for (int i = 0; i < N; ++i) { const double x = xr * std::sin (2.0 * M_PI * (i + 0.5) / N); ys[i] = gritShape (d * x, type); mean += ys[i] / N; eIn += x * x; }
+    for (int i = 0; i < N; ++i) eOut += (ys[i] - mean) * (ys[i] - mean); // DC is removed later, so leave it out
+    return std::sqrt (eIn / std::max (1e-18, eOut));
+}
+/** gritMakeupExact tabulated over the knob (0–10) for each type: cheap per sample. */
+struct GritMakeupTable
+{
+    static constexpr int kSteps = 200;
+    double t[3][kSteps + 1];
+    GritMakeupTable()
+    {
+        for (int type = 0; type < 3; ++type)
+            for (int i = 0; i <= kSteps; ++i)
+            {
+                const double k = 10.0 * i / kSteps;
+                t[type][i] = gritMakeupExact (std::pow (10.0, gritDriveDb (k, type) / 20.0), type);
+            }
+    }
+    double operator() (double k, int type) const
+    {
+        const double x = std::clamp (k, 0.0, 10.0) / 10.0 * kSteps;
+        const int i = std::min ((int) x, kSteps - 1);
+        const double f = x - i;
+        return t[type][i] + (t[type][i + 1] - t[type][i]) * f;
+    }
+};
+inline const GritMakeupTable& gritMakeup() { static const GritMakeupTable table; return table; }
 
 #if defined(__clang__)
 #pragma clang diagnostic push
@@ -54,6 +101,7 @@ struct Params
     bool audioHp = false;
     bool active = true;     // the IN button
     float grit = 0.0f;      // 0–10, 0 = clean
+    int gritType = 0;       // 0 DRIVE, 1 FUZZ, 2 CRUSH
     float mix = 100.0f;     // % wet (parallel compression below 100)
     bool operator== (const Params&) const = default;
 };
@@ -107,7 +155,7 @@ public:
 
     void reset()
     {
-        for (auto& s : st) { s.detHp.reset(); s.detBand.reset(); s.audHp.reset(); s.env = s.slow = s.dcx = s.dcy = s.glp = s.gdcx = s.gdcy = 0; }
+        for (auto& s : st) { s.detHp.reset(); s.detBand.reset(); s.audHp.reset(); s.env = s.slow = s.dcx = s.dcy = s.glp = s.gdcx = s.gdcy = s.ph = s.held = 0; }
         for (auto& d : dryDelay) std::fill (d.begin(), d.end(), 0.0f);
         delayPos = 0;
         gIn = targetIn; gOut = targetOut; mix = p.active ? 1.0 : 0.0; gritSm = targetGrit; wetMix = targetMix;
@@ -131,7 +179,10 @@ public:
         targetOut = knobToGain (p.output);
         const double fsOs = fs * os.factor();
         aDc = 1.0 - std::exp (-2.0 * M_PI * 8.0 / fsOs);
-        aGritLp = 1.0 - std::exp (-2.0 * M_PI * 9000.0 / fsOs);
+        aGritLp = 1.0 - std::exp (-2.0 * M_PI * 10000.0 / fsOs);
+        aGritLpFuzz = 1.0 - std::exp (-2.0 * M_PI * 6500.0 / fsOs);
+        aGritLpCrush = 1.0 - std::exp (-2.0 * M_PI * 16000.0 / fsOs);
+        gritType = std::clamp (p.gritType, 0, 2);
         aSmoothOs = tc (0.02, fsOs);
         targetGrit = std::clamp ((double) p.grit, 0.0, 10.0);
         targetMix = std::clamp ((double) p.mix, 0.0, 100.0) / 100.0;
@@ -183,7 +234,7 @@ private:
     struct ChannelState
     {
         Biquad detHp, detBand, audHp;
-        double env = 0, slow = 0, dcx = 0, dcy = 0, glp = 0, gdcx = 0, gdcy = 0;
+        double env = 0, slow = 0, dcx = 0, dcy = 0, glp = 0, gdcx = 0, gdcy = 0, ph = 0, held = 0;
     };
 
     void processChunk (float* const* io, int nc, int n)
@@ -249,14 +300,14 @@ private:
                 }
             }
         }
-        // GRIT: asymmetric soft clip driven up to +12 dB. Its make-up keeps signal at the compressor's working level
-        // (~-14 dBFS) about level, so peaks flatten and quiet tails (room, ghost notes) come up a few dB.
-        // Only the added harmonics are low-passed (~9 kHz): body and crunch without fizz.
+        // GRIT, in one of three types (see gritShape). Level-matched at the compressor's working level (-14 dBFS),
+        // so turning it up adds dirt, not volume. Its added harmonics are low-passed per type (no fizz).
         if (gritSm > 1e-4 || targetGrit > 0.0)
         {
-            constexpr double bias = 0.2;
-            const double tb = std::tanh (bias), slope = 1.0 - tb * tb;
-            const double g0 = gritSm;
+            const int type = gritType;
+            const double aLp = type == 1 ? aGritLpFuzz : type == 2 ? aGritLpCrush : aGritLp;
+            const double g0 = gritSm, factor = (double) os.factor();
+            const auto& makeup = gritMakeup();
             for (int c = 0; c < nc; ++c)
             {
                 auto& s = st[(size_t) c];
@@ -264,11 +315,18 @@ private:
                 for (int i = 0; i < m; ++i)
                 {
                     gs += (targetGrit - gs) * aSmoothOs;
-                    const double d = std::pow (10.0, gritDriveDb (gs) / 20.0), w = std::min (1.0, gs / 1.5);
+                    const double a = gs / 10.0, w = std::min (1.0, gs);
+                    const double d = std::pow (10.0, gritDriveDb (gs, type) / 20.0);
                     const double x = up[c][i];
-                    const double sat = (std::tanh (d * x + bias) - tb) / std::pow (d * slope, 0.82);
-                    s.glp += ((sat - x) - s.glp) * aGritLp;
-                    double y = x + w * s.glp;
+                    double sat = gritShape (d * x, type) * makeup (gs, type);
+                    if (type == 2) // CRUSH: bit depth 16 -> 5, sample rate down to 1/8 (6 kHz at 48 kHz), sample and hold
+                    {
+                        const double hold = factor * std::pow (8.0, a), q = std::pow (2.0, 15.0 - 11.0 * a);
+                        if ((s.ph += 1.0) >= hold) { s.ph -= hold; s.held = std::round (sat * q) / q; }
+                        sat = s.held;
+                    }
+                    s.glp += ((sat - x) - s.glp) * aLp;
+                    const double y = x + w * s.glp;
                     const double hp = y - s.gdcx + (1.0 - aDc) * s.gdcy;
                     s.gdcx = y; s.gdcy = hp;
                     up[c][i] = (float) hp;
@@ -307,7 +365,8 @@ private:
     Params p;
     bool dirty = true;
     double R = 4, W = 14; Mode mode = Mode::normal;
-    double aA = 0, aR = 0, aSlowUp = 0, aSlowDn = 0, aSmooth = 0, aMix = 0, aDc = 0, aGritLp = 0, aSmoothOs = 0;
+    double aA = 0, aR = 0, aSlowUp = 0, aSlowDn = 0, aSmooth = 0, aMix = 0, aDc = 0, aGritLp = 0, aGritLpFuzz = 0, aGritLpCrush = 0, aSmoothOs = 0;
+    int gritType = 0;
     double targetGrit = 0, gritSm = 0, targetMix = 1, wetMix = 1;
     double targetIn = 1, targetOut = 1, gIn = 1, gOut = 1, mix = 1;
     std::array<ChannelState, kMaxChannels> st;

@@ -13,7 +13,7 @@
 body{margin:0;min-height:100vh;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:22px;
   background:radial-gradient(ellipse at 50% 30%,#3a3d44,#141518 70%);font:500 12px/1.2 "Helvetica Neue",Arial,sans-serif;color:var(--ink);padding:24px}
 /* ---- rack unit ---- */
-.unit{position:relative;display:flex;width:1400px;flex:none;transform-origin:top center;padding:0 46px;border-radius:6px;
+.unit{position:relative;display:flex;width:1500px;flex:none;transform-origin:top center;padding:0 46px;border-radius:6px;
   background:linear-gradient(#2a2c30,#1a1b1e 8%,#1a1b1e 92%,#111214);box-shadow:0 20px 50px #000a,inset 0 1px #ffffff22}
 .ear{position:absolute;top:0;bottom:0;width:46px;display:flex;flex-direction:column;justify-content:space-between;align-items:center;padding:22px 0;
   background:linear-gradient(90deg,#b9bcc1,#8e9196 60%,#a8abb0)}
@@ -69,7 +69,7 @@ body{margin:0;min-height:100vh;display:flex;flex-direction:column;align-items:ce
 .deck .lvl b{display:block;height:100%;width:0;background:linear-gradient(90deg,var(--green) 70%,var(--amber) 85%,var(--red))}
 #drop{outline:2px dashed transparent}
 body.dragging .unit{outline:2px dashed var(--amber);outline-offset:6px}
-.hint{color:var(--dim);font-size:11px;max-width:1400px;text-align:center;line-height:1.5}
+.hint{color:var(--dim);font-size:11px;max-width:1500px;text-align:center;line-height:1.5}
 </style>
 <script src="duress-worklet.js"></script>
 </head>
@@ -89,7 +89,7 @@ body.dragging .unit{outline:2px dashed var(--amber);outline-offset:6px}
       <div class="stack" id="det"><button class="btn">DET</button><div class="leds"></div></div>
       <div class="stack" id="aud"><button class="btn">AUDIO</button><div class="leds"></div></div>
     </div>
-    <div class="drum"><span class="cap">OUTPUT GRIT / PARALLEL</span><div class="row"><div class="knob tiny" id="k-grit"></div><div class="knob tiny" id="k-mix"></div></div></div>
+    <div class="drum"><span class="cap">OUTPUT GRIT / PARALLEL</span><div class="row"><div class="knob tiny" id="k-grit"></div><div class="stack" id="gtype" style="padding:0 4px;justify-content:center"><div class="leds"></div><button class="btn">TYPE</button></div><div class="knob tiny" id="k-mix"></div></div></div>
     <div style="display:flex;align-items:center;gap:10px">
       <div class="knob" id="k-output"></div>
       <div class="power"><div class="lamp on" id="lamp"></div><button class="btn" id="inbtn" title="Bypass (hard-wire)">IN</button></div>
@@ -112,7 +112,7 @@ body.dragging .unit{outline:2px dashed var(--amber);outline-offset:6px}
 (() => {
 /* ---------- state ---------- */
 // defaults = the plug-in's Drum Bus preset
-const P = { input: 5, attack: 6, release: 3.5, output: 5, ratio: 3, hp: true, band: false, link: true, dist: 0, audioHp: false, active: true, grit: 0, mix: 10 };
+const P = { input: 5, attack: 6, release: 3.5, output: 5, ratio: 3, hp: true, band: false, link: true, dist: 0, audioHp: false, active: true, grit: 0, gritType: 0, mix: 10 };
 const RATIO_NAMES = ['1:1','2:1','3:1','4:1','6:1','10:1','20:1','NUKE','BRIT'];
 let node = null, ctx = null;
 const send = () => node && node.port.postMessage(P);
@@ -156,7 +156,7 @@ knob('k-input', 'input', 'INPUT', 0, 5, fmtDb);
 knob('k-attack', 'attack', 'ATTACK', 0, 6, k => fmtTime(0.00005 * Math.pow(600, k / 10)));
 knob('k-release', 'release', 'RELEASE', 0.5, 3.5, k => fmtTime(0.05 * Math.pow(70, k / 10)));
 knob('k-output', 'output', 'OUTPUT', 0, 5, fmtDb);
-knob('k-grit', 'grit', 'GRIT', 0, 0, k => k <= 0 ? 'Off' : '+' + (1.2 * k).toFixed(1) + ' dB drive');
+knob('k-grit', 'grit', 'GRIT', 0, 0, k => k <= 0 ? 'Off' : k.toFixed(1));
 knob('k-mix', 'mix', 'MIX', 0, 10, k => Math.round(k * 10) + ' %');
 
 /* ---------- LED stacks ---------- */
@@ -185,6 +185,9 @@ const audIdx = () => AUD.findIndex(s => s[0] === P.dist && !!s[1] === P.audioHp)
 stack('aud', ['DIST 2', 'DIST 3', 'HP'], i => i === 2 ? P.audioHp : P.dist === i + 2,
   i => { if (i === 2) P.audioHp = !P.audioHp; else P.dist = P.dist === i + 2 ? 0 : i + 2; },
   d => { const s = AUD[(audIdx() + d + AUD.length) % AUD.length]; P.dist = s[0]; P.audioHp = !!s[1]; });
+
+// Grit type: DRIVE, FUZZ, CRUSH
+stack('gtype', ['DRIVE', 'FUZZ', 'CRUSH'], i => P.gritType === i, i => { P.gritType = i; }, d => { P.gritType = (P.gritType + d + 3) % 3; });
 
 // GR meter
 const GR_STEPS = [20, 15, 10, 6, 4, 3, 2, 1];
@@ -265,7 +268,7 @@ addEventListener('dragover', e => { e.preventDefault(); document.body.classList.
 addEventListener('dragleave', e => { if (!e.relatedTarget) document.body.classList.remove('dragging'); });
 addEventListener('drop', e => { e.preventDefault(); document.body.classList.remove('dragging'); const f = e.dataTransfer.files[0]; if (f) loadFile(f); });
 const unit = document.querySelector('.unit');
-const fit = () => { const z = Math.min(1, (innerWidth - 48) / 1400); unit.style.transform = `scale(${z})`; unit.style.marginBottom = (z - 1) * unit.offsetHeight + 'px'; };
+const fit = () => { const z = Math.min(1, (innerWidth - 48) / 1500); unit.style.transform = `scale(${z})`; unit.style.marginBottom = (z - 1) * unit.offsetHeight + 'px'; };
 addEventListener('resize', fit); fit();
 addEventListener('keydown', e => { if (e.code === 'Space' && e.target === document.body) { e.preventDefault(); playBtn.click(); } });
 })();
