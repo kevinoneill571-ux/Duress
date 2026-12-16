@@ -2,6 +2,8 @@
 // Fixed threshold driven by the Input knob, 9 ratio curves (each with its own knee), a fast log-domain
 // detector (fast release rides the waveform and adds low-frequency distortion, as on the hardware),
 // detector HP / band emphasis / stereo link, and Dist 2 / Dist 3 / audio HP colour stages.
+// Two additions for drums: GRIT (output saturation that clips transients and thickens the body, its fizz
+// rolled off above ~9 kHz, up to +12 dB of drive) and MIX (parallel compression against the latency-matched dry signal).
 // The colour stage runs 2x oversampled (KobDSP Oversampler) so its harmonics do not alias.
 // Header-only, no JUCE: the tests and the plug-in share it. Same maths as web/duress-worklet.js.
 #pragma once
@@ -37,6 +39,7 @@ inline double knobToDb (double k) { return 6.0 * (k - 5.0); }                  /
 inline double knobToGain (double k) { return k <= 0.0 ? 0.0 : std::pow (10.0, knobToDb (k) / 20.0); }
 inline double attackSeconds (double k) { return 0.00005 * std::pow (600.0, k / 10.0); } // 50 µs … 30 ms
 inline double releaseSeconds (double k) { return 0.05 * std::pow (70.0, k / 10.0); }    // 50 ms … 3.5 s
+inline double gritDriveDb (double k) { return 1.2 * k; }                                 // 0 … +12 dB into the clipper
 
 #if defined(__clang__)
 #pragma clang diagnostic push
@@ -50,6 +53,8 @@ struct Params
     int dist = 0;           // 0 none, 2 = Dist 2, 3 = Dist 3
     bool audioHp = false;
     bool active = true;     // the IN button
+    float grit = 0.0f;      // 0–10, 0 = clean
+    float mix = 100.0f;     // % wet (parallel compression below 100)
     bool operator== (const Params&) const = default;
 };
 #if defined(__clang__)
@@ -102,10 +107,10 @@ public:
 
     void reset()
     {
-        for (auto& s : st) { s.detHp.reset(); s.detBand.reset(); s.audHp.reset(); s.env = s.slow = s.dcx = s.dcy = 0; }
+        for (auto& s : st) { s.detHp.reset(); s.detBand.reset(); s.audHp.reset(); s.env = s.slow = s.dcx = s.dcy = s.glp = s.gdcx = s.gdcy = 0; }
         for (auto& d : dryDelay) std::fill (d.begin(), d.end(), 0.0f);
         delayPos = 0;
-        gIn = targetIn; gOut = targetOut; mix = p.active ? 1.0 : 0.0;
+        gIn = targetIn; gOut = targetOut; mix = p.active ? 1.0 : 0.0; gritSm = targetGrit; wetMix = targetMix;
     }
 
     void setParams (const Params& np)
@@ -126,6 +131,10 @@ public:
         targetOut = knobToGain (p.output);
         const double fsOs = fs * os.factor();
         aDc = 1.0 - std::exp (-2.0 * M_PI * 8.0 / fsOs);
+        aGritLp = 1.0 - std::exp (-2.0 * M_PI * 9000.0 / fsOs);
+        aSmoothOs = tc (0.02, fsOs);
+        targetGrit = std::clamp ((double) p.grit, 0.0, 10.0);
+        targetMix = std::clamp ((double) p.mix, 0.0, 100.0) / 100.0;
         for (auto& s : st)
         {
             s.detHp.highPass (100.0, 0.707, fs);
@@ -174,7 +183,7 @@ private:
     struct ChannelState
     {
         Biquad detHp, detBand, audHp;
-        double env = 0, slow = 0, dcx = 0, dcy = 0;
+        double env = 0, slow = 0, dcx = 0, dcy = 0, glp = 0, gdcx = 0, gdcy = 0;
     };
 
     void processChunk (float* const* io, int nc, int n)
@@ -240,6 +249,33 @@ private:
                 }
             }
         }
+        // GRIT: asymmetric soft clip driven up to +12 dB. Its make-up keeps signal at the compressor's working level
+        // (~-14 dBFS) about level, so peaks flatten and quiet tails (room, ghost notes) come up a few dB.
+        // Only the added harmonics are low-passed (~9 kHz): body and crunch without fizz.
+        if (gritSm > 1e-4 || targetGrit > 0.0)
+        {
+            constexpr double bias = 0.2;
+            const double tb = std::tanh (bias), slope = 1.0 - tb * tb;
+            const double g0 = gritSm;
+            for (int c = 0; c < nc; ++c)
+            {
+                auto& s = st[(size_t) c];
+                double gs = g0;
+                for (int i = 0; i < m; ++i)
+                {
+                    gs += (targetGrit - gs) * aSmoothOs;
+                    const double d = std::pow (10.0, gritDriveDb (gs) / 20.0), w = std::min (1.0, gs / 1.5);
+                    const double x = up[c][i];
+                    const double sat = (std::tanh (d * x + bias) - tb) / std::pow (d * slope, 0.82);
+                    s.glp += ((sat - x) - s.glp) * aGritLp;
+                    double y = x + w * s.glp;
+                    const double hp = y - s.gdcx + (1.0 - aDc) * s.gdcy;
+                    s.gdcx = y; s.gdcy = hp;
+                    up[c][i] = (float) hp;
+                }
+                if (c == nc - 1) gritSm = gs;
+            }
+        }
         float* outp[kMaxChannels] {};
         for (int c = 0; c < nc; ++c) outp[c] = wet[(size_t) c].data();
         os.processDown (outp, nc, n);
@@ -250,13 +286,15 @@ private:
         {
             gOut += (targetOut - gOut) * aSmooth;
             mix += (mixTarget - mix) * aMix;
+            wetMix += (targetMix - wetMix) * aMix;
             const int rd = (delayPos + 1) % D;
             for (int c = 0; c < nc; ++c)
             {
                 auto& dl = dryDelay[(size_t) c];
                 dl[(size_t) delayPos] = io[c][i];
                 const float dry = dl[(size_t) rd];
-                io[c][i] = (float) (wet[(size_t) c][(size_t) i] * gOut * mix + dry * (1.0 - mix));
+                const double proc = wet[(size_t) c][(size_t) i] * gOut * wetMix + dry * (1.0 - wetMix);
+                io[c][i] = (float) (proc * mix + dry * (1.0 - mix));
             }
             delayPos = rd;
         }
@@ -269,7 +307,8 @@ private:
     Params p;
     bool dirty = true;
     double R = 4, W = 14; Mode mode = Mode::normal;
-    double aA = 0, aR = 0, aSlowUp = 0, aSlowDn = 0, aSmooth = 0, aMix = 0, aDc = 0;
+    double aA = 0, aR = 0, aSlowUp = 0, aSlowDn = 0, aSmooth = 0, aMix = 0, aDc = 0, aGritLp = 0, aSmoothOs = 0;
+    double targetGrit = 0, gritSm = 0, targetMix = 1, wetMix = 1;
     double targetIn = 1, targetOut = 1, gIn = 1, gOut = 1, mix = 1;
     std::array<ChannelState, kMaxChannels> st;
     std::array<std::vector<float>, kMaxChannels> wet, dryDelay;

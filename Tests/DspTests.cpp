@@ -106,6 +106,35 @@ int main()
         const double opto = tail (5), plain = tail (6);
         check (opto > 2 * plain, "10:1 opto tail % vs 20:1 (300 ms after)", opto, 2 * plain);
     }
+    // GRIT: off is exactly clean; on adds 2nd and 3rd harmonics, keeps quiet levels, clips loud transients
+    {
+        auto p = base; p.ratio = 0;
+        auto clean = run (p, -6, 500);
+        p.grit = 5; auto g = run (p, -6, 500);
+        const double h1 = harmonic (g.out, 500, 1), h2 = harmonic (g.out, 500, 2), h3 = harmonic (g.out, 500, 3);
+        check (harmonic (clean.out, 500, 2) / harmonic (clean.out, 500, 1) < 0.001, "grit 0: 2nd harmonic % below 0.1", 100 * harmonic (clean.out, 500, 2) / harmonic (clean.out, 500, 1), 0.1);
+        check (h2 / h1 > 0.01 && h3 / h1 > 0.01, "grit 5: 2nd and 3rd both above 1 % (3rd shown)", 100 * h3 / h1, 1);
+        p.grit = 10; auto quiet = run (p, -30, 500).peakDb;
+        check (quiet > -30 && quiet < -26, "grit 10 lifts quiet tails a little", quiet, -27);
+        auto working = run (p, -14, 500).peakDb;
+        check (std::abs (working - -14) < 1.5, "grit 10 keeps the working level", working, -14);
+        auto loud = run (p, 0, 500).peakDb;
+        check (loud < -4, "grit 10 flattens a 0 dBFS peak", loud, -4);
+        p.grit = 3; auto hf = run (p, -6, 9000);
+        const double a1 = harmonic (hf.out, 9000, 1), a2 = harmonic (hf.out, 9000, 2);
+        check (a2 / a1 < h2 / h1, "grit harmonics rolled off up top (9 kHz 2nd %)", 100 * a2 / a1, 100 * h2 / h1);
+        p.grit = 10; p.ratio = 8; p.input = 10; p.output = 10;
+        check (run (p, 0, 50, 0.5).finite, "grit at extremes stays finite", 1, 1);
+    }
+    // MIX: 0 % = dry, 50 % sits between, 100 % = fully compressed
+    {
+        auto p = base; p.ratio = 7; p.input = 8;
+        p.mix = 0; auto dry = run (p, -6).peakDb;
+        p.mix = 100; auto wetDb = run (p, -6).peakDb;
+        p.mix = 50; auto half = run (p, -6).peakDb;
+        check (std::abs (dry - -6) < 0.05, "mix 0 = dry", dry, -6);
+        check (half < dry && half > wetDb, "mix 50 between dry and wet", half, (dry + wetDb) / 2);
+    }
     // Stability at extremes, all sample rates
     for (double fs : { 44100.0, 96000.0, 192000.0 })
     {

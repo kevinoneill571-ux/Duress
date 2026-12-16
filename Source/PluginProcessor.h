@@ -23,10 +23,10 @@ public:
     bool producesMidi() const override { return false; }
     double getTailLengthSeconds() const override { return 0.0; }
 
-    int getNumPrograms() override { return 1; }
-    int getCurrentProgram() override { return 0; }
-    void setCurrentProgram (int) override {}
-    const juce::String getProgramName (int) override { return {}; }
+    int getNumPrograms() override;                       // drum presets
+    int getCurrentProgram() override { return currentProgram; }
+    void setCurrentProgram (int) override;
+    const juce::String getProgramName (int) override;
     void changeProgramName (int, const juce::String&) override {}
 
     void getStateInformation (juce::MemoryBlock&) override;
@@ -36,10 +36,12 @@ public:
 
     juce::AudioProcessorValueTreeState apvts;
     std::atomic<float> meterGr { 0.0f }; // dB, max since the editor last read it
+    int presetShown = -1;                // the preset menu shows this until a control moves (-1 = none)
 
 private:
     duress::Params readParams() const;
     duress::Engine engine;
+    int currentProgram = 0;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (DuressProcessor)
 };

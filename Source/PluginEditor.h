@@ -58,7 +58,7 @@ struct InButton : juce::Component
     bool on = true, down = false;
 };
 
-/** The faceplate, drawn at its natural 1180 x 300 and scaled by the editor. */
+/** The faceplate, drawn at its natural 1400 x 300 and scaled by the editor. */
 struct Panel : juce::Component, private juce::Timer
 {
     explicit Panel (DuressProcessor&);
@@ -66,19 +66,22 @@ struct Panel : juce::Component, private juce::Timer
     void paint (juce::Graphics&) override;
     void resized() override;
 
-    static constexpr int W = 1180, H = 300;
+    static constexpr int W = 1400, H = 300;
 
 private:
     void timerCallback() override;
     float get (const char* id) const;
+    std::vector<float> snapshot() const;
     void set (const char* id, float plainValue);
 
     DuressProcessor& proc;
     Look look;
-    Knob input, attack, release, output;
+    Knob input, attack, release, grit, mix, output;
+    juce::ComboBox presets;
     Cycler ratio, det, audio;
     InButton inButton;
     float grShown = 0.0f;
+    std::vector<float> presetSnapshot;
     juce::Rectangle<int> meterArea;
 };
 } // namespace duress::ui

@@ -26,7 +26,12 @@ The colour stage runs 2x oversampled, so the plug-in reports 63 samples of laten
 - **Gain reduction** LEDs: 1 2 3 4 6 10 15 20 dB.
 - **DET** button: HP (100 Hz sidechain high-pass) · BAND (+6 dB at 6.8 kHz in the sidechain, for de-essing) · LINK (stereo link), in every combination.
 - **AUDIO** button: DIST 2 (even harmonics, tube-like) · DIST 3 (odd harmonics, tape-like) · HP (80 Hz audio high-pass), and HP with either Dist.
+- **Grit** 0–10 (output section): output saturation for dirty drums. An asymmetric soft clip with up to +12 dB of drive. Signal at the compressor's working level stays about level, peaks flatten and quiet tails (room, ghost notes) come up a few dB. Only the added harmonics are rolled off above ~9 kHz, so it adds body and crunch without fizz. 0 = completely clean.
+- **Mix** 0–100 %: parallel ("New York") compression against the latency-matched dry signal.
 - **Output** 0–10, **IN** (hard-wire bypass).
+- **Presets** (plug-in): Drum Bus (the default), Kick Punch, Snare Crack, Room Smash, Parallel Smash, Overheads Tame, Brit Crush, Dirty Break.
+
+Defaults are set for drums: attack 6 (~2.3 ms, so some transient gets through), release 3.5 (~220 ms), 4:1, detector HP on (the kick doesn't pump the whole kit).
 
 Shift-click a mode button to step back; click an LED label to jump straight to it.
 
@@ -35,5 +40,5 @@ The plug-in window resizes (drag the corner) and keeps its proportions.
 ## Files
 - `Source/DuressDSP.h` — the engine (plain C++, shared by the plug-in and the tests).
 - `Source/PluginProcessor.*`, `Source/PluginEditor.*` — JUCE parameters and the faceplate.
-- `Tests/DspTests.cpp` — static curves for every ratio, Input/Output, bypass, Dist 2/3 harmonics, detector HP/BAND, opto tail, stability.
+- `Tests/DspTests.cpp` — static curves for every ratio, Input/Output, bypass, Dist 2/3 harmonics, detector HP/BAND, opto tail, Grit, Mix, stability.
 - `web/duress-worklet.js`, `web/index.html` — the browser prototype (same maths).

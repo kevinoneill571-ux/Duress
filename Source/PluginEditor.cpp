@@ -165,12 +165,28 @@ void InButton::paint (Graphics& g)
 Panel::Panel (DuressProcessor& p)
     : proc (p),
       input (p, "input", "INPUT", 142), attack (p, "attack", "ATTACK", 124),
-      release (p, "release", "RELEASE", 124), output (p, "output", "OUTPUT", 142),
+      release (p, "release", "RELEASE", 124), grit (p, "grit", "GRIT", 108), mix (p, "mix", "MIX", 108),
+      output (p, "output", "OUTPUT", 142),
       ratio ({ "NUKE", "20:1", "10:1", "6:1", "4:1", "3:1", "2:1", "1:1" }, "RATIO", Cycler::Layout::buttonBelow),
       det ({ "HP", "BAND", "LINK" }, "DET", Cycler::Layout::buttonLeft),
       audio ({ "DIST 2", "DIST 3", "HP" }, "AUDIO", Cycler::Layout::buttonLeft)
 {
-    for (auto* k : { &input, &attack, &release, &output }) { k->slider.setLookAndFeel (&look); addAndMakeVisible (k); }
+    for (auto* k : { &input, &attack, &release, &grit, &mix, &output }) { k->slider.setLookAndFeel (&look); addAndMakeVisible (k); }
+
+    // drum presets (the processor's programs)
+    for (int i = 0; i < p.getNumPrograms(); ++i) presets.addItem (p.getProgramName (i), i + 1);
+    presets.setTextWhenNothingSelected ("Presets");
+    presets.setColour (ComboBox::backgroundColourId, Colour (0xff111214));
+    presets.setColour (ComboBox::outlineColourId, Colours::white.withAlpha (0.12f));
+    presets.setColour (ComboBox::textColourId, kInk);
+    presets.setColour (ComboBox::arrowColourId, kAmber);
+    presets.setSelectedId (p.presetShown + 1, dontSendNotification);
+    presets.onChange = [this]
+    {
+        if (presets.getSelectedId() > 0) { proc.setCurrentProgram (presets.getSelectedId() - 1); presetSnapshot = snapshot(); }
+    };
+    if (proc.presetShown >= 0) presetSnapshot = snapshot();
+    addAndMakeVisible (presets);
 
     // RATIO: LEDs top to bottom NUKE .. 1:1, BRIT (after NUKE) lights all of them
     ratio.lit = [this] { const int r = (int) get ("ratio"); std::vector<bool> v (8); for (int i = 0; i < 8; ++i) v[(size_t) i] = r == 8 || r == 7 - i; return v; };
@@ -218,10 +234,18 @@ Panel::Panel (DuressProcessor& p)
 
 Panel::~Panel()
 {
-    for (auto* k : { &input, &attack, &release, &output }) k->slider.setLookAndFeel (nullptr);
+    for (auto* k : { &input, &attack, &release, &grit, &mix, &output }) k->slider.setLookAndFeel (nullptr);
 }
 
 float Panel::get (const char* id) const { return proc.apvts.getRawParameterValue (id)->load(); }
+
+std::vector<float> Panel::snapshot() const
+{
+    std::vector<float> v;
+    for (auto* prm : proc.getParameters())
+        if (auto* r = dynamic_cast<RangedAudioParameter*> (prm); r && r->getParameterID() != "active") v.push_back (r->getValue());
+    return v;
+}
 
 void Panel::set (const char* id, float plain)
 {
@@ -240,8 +264,11 @@ void Panel::resized()
     meterArea = { 640, 64, 84, 190 };
     det.setBounds (760, 90, 140, 45);
     audio.setBounds (760, 160, 140, 45);
-    output.setBounds (920, 62, 150, 200);
-    inButton.setBounds (1074, 110, 50, 62);
+    grit.setBounds (918, 80, 120, 180);
+    mix.setBounds (1040, 80, 120, 180);
+    output.setBounds (1172, 62, 150, 200);
+    inButton.setBounds (1326, 110, 50, 62);
+    presets.setBounds (W - 300, 18, 180, 24);
 }
 
 void Panel::timerCallback()
@@ -249,6 +276,11 @@ void Panel::timerCallback()
     const float g = proc.meterGr.exchange (0.0f);
     grShown = jmax (g, grShown * 0.86f);
     inButton.on = get ("active") > 0.5f;
+    if (proc.presetShown >= 0 && snapshot() != presetSnapshot)
+    {
+        proc.presetShown = -1;
+        presets.setSelectedId (0, dontSendNotification);
+    }
     repaint();
 }
 
@@ -275,7 +307,9 @@ void Panel::paint (Graphics& g)
     g.drawText ("DURESS", 70, 16, 300, 30, Justification::centredLeft);
     g.setColour (kDim);
     g.setFont (font (10.0f).withExtraKerningFactor (0.18f));
-    g.drawText (String::fromUTF8 ("DISTORTION COMPRESSOR  \xc2\xb7  DX-8"), W - 420, 18, 360, 26, Justification::centredRight);
+    g.drawText (String::fromUTF8 ("DISTORTION COMPRESSOR  \xc2\xb7  DX-8"), 260, 18, 400, 26, Justification::centredLeft);
+    g.setFont (font (9.0f).withExtraKerningFactor (0.18f));
+    g.drawText ("PRESET", W - 380, 18, 72, 24, Justification::centredRight);
     g.setColour (Colours::white.withAlpha (0.08f));
     g.drawHorizontalLine (50, 60.0f, (float) W - 60);
 
@@ -301,7 +335,11 @@ void Panel::paint (Graphics& g)
 
     // separators
     g.setColour (Colours::white.withAlpha (0.07f));
-    for (int x : { 516, 742, 906 }) g.drawVerticalLine (x, 70.0f, 250.0f);
+    for (int x : { 516, 742, 906, 1164 }) g.drawVerticalLine (x, 70.0f, 250.0f);
+    // the drum section's own label
+    g.setColour (kDim);
+    g.setFont (font (8.5f).withExtraKerningFactor (0.2f));
+    g.drawText ("OUTPUT GRIT  /  PARALLEL", 918, 62, 242, 14, Justification::centred);
 }
 } // namespace duress::ui
 
@@ -310,7 +348,7 @@ DuressEditor::DuressEditor (DuressProcessor& p) : AudioProcessorEditor (p), pane
 {
     addAndMakeVisible (panel);
     setResizable (true, true);
-    setResizeLimits (590, 150, 1770, 450);
+    setResizeLimits (700, 150, 2100, 450);
     if (auto* c = getConstrainer()) c->setFixedAspectRatio ((double) duress::ui::Panel::W / duress::ui::Panel::H);
     setSize (duress::ui::Panel::W, duress::ui::Panel::H);
 }

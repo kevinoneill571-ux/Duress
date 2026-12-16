@@ -3,6 +3,7 @@
    fixed threshold driven by the Input knob, 8 ratio curves with their own knees,
    a fast log-domain detector (so fast release rides the waveform and adds low-frequency distortion),
    detector HP / band emphasis / stereo link, and Dist 2 / Dist 3 / audio HP colour stages.
+   For drums: GRIT (output soft clip, up to +12 dB drive, its harmonics rolled off above ~9 kHz) and MIX (parallel).
    Loads two ways: as an AudioWorklet module, or as a plain <script> (then it hands its own source to the page,
    so index.html works straight from disk without a web server). */
 function duressEngine() {
@@ -45,9 +46,10 @@ class DuressProcessor extends AudioWorkletProcessor {
   constructor() {
     super();
     this.p = { input: 5, attack: 5, release: 5, output: 5, ratio: 3, hp: false, band: false, link: true,
-               dist: 0 /* 0 none, 2, 3 */, audioHp: false, active: true };
+               dist: 0 /* 0 none, 2, 3 */, audioHp: false, active: true, grit: 0, mix: 10 /* 0–10 = 0–100 % */ };
     this.ch = [0, 1].map(() => ({ dHp: newState(), dBand: newState(), aHp: newState(),
-      env: 0, slow: 0, dcx: 0, dcy: 0 }));
+      env: 0, slow: 0, dcx: 0, dcy: 0, glp: 0, gdcx: 0, gdcy: 0 }));
+    this.gGrit = 0; this.wm = 1;
     this.gIn = 1; this.gOut = 1;
     this.meterGr = 0; this.meterOut = 0; this.meterIn = 0; this.count = 0;
     this.port.onmessage = e => { Object.assign(this.p, e.data); this.coefs(); };
@@ -69,6 +71,8 @@ class DuressProcessor extends AudioWorkletProcessor {
     this.aSlowUp = tc(0.4); this.aSlowDn = tc(this.relT * 5);
     this.inT = db2lin(knobDb(p.input)); this.outT = db2lin(knobDb(p.output));
     this.aDc = 1 - Math.exp(-2 * Math.PI * 8 / fs);
+    this.aGritLp = 1 - Math.exp(-2 * Math.PI * 9000 / fs);
+    this.gritT = Math.max(0, Math.min(10, p.grit)); this.mixT = Math.max(0, Math.min(10, p.mix)) / 10;
     this.aG = tc(0.02);
   }
   computer(lvl) {
@@ -89,6 +93,9 @@ class DuressProcessor extends AudioWorkletProcessor {
     for (let i = 0; i < n; i++) {
       this.gIn += (this.inT - this.gIn) * this.aG;
       this.gOut += (this.outT - this.gOut) * this.aG;
+      this.gGrit += (this.gritT - this.gGrit) * this.aG;
+      this.wm += (this.mixT - this.wm) * this.aG;
+      const gd = Math.pow(10, 1.2 * this.gGrit / 20), gw = Math.min(1, this.gGrit / 1.5);
       for (let c = 0; c < nc; c++) {
         const s = src(c); const raw = s ? s[i] : 0;
         if (Math.abs(raw) > inPk) inPk = Math.abs(raw);
@@ -119,7 +126,13 @@ class DuressProcessor extends AudioWorkletProcessor {
         if (p.dist === 2) { // DC blocker for the even-order stage
           const hp = y - st.dcx + (1 - this.aDc) * st.dcy; st.dcx = y; st.dcy = hp; y = hp;
         }
+        if (this.gGrit > 1e-4) { // GRIT: asymmetric soft clip, level-matched at the working level; only its harmonics are low-passed
+          const tb = Math.tanh(0.2), sat = (Math.tanh(gd * y + 0.2) - tb) / Math.pow(gd * (1 - tb * tb), 0.82);
+          st.glp += ((sat - y) - st.glp) * this.aGritLp;
+          const yy = y + gw * st.glp, hp = yy - st.gdcx + (1 - this.aDc) * st.gdcy; st.gdcx = yy; st.gdcy = hp; y = hp;
+        }
         y *= this.gOut;
+        y = y * this.wm + raw * (1 - this.wm); // MIX: parallel compression
         out[c][i] = y;
         if (Math.abs(y) > outPk) outPk = Math.abs(y);
       }
