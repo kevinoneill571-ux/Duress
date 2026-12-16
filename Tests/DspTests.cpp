@@ -115,7 +115,7 @@ int main()
         auto clean = run (p, -6, 500);
         check (dirt (clean.out, 500) < 0.1, "grit 0: dirt % below 0.1", dirt (clean.out, 500), 0.1);
         const char* names[] = { "DRIVE", "FUZZ", "CRUSH" };
-        const double want5[] = { 8, 12, 3 }, want10[] = { 25, 30, 12 };  // the old single grit: ~3 % at 5
+        const double want5[] = { 14, 20, 3 }, want10[] = { 38, 38, 50 };  // the first single grit: ~3 % at 5
         for (int t = 0; t < 3; ++t)
         {
             p.gritType = t;
@@ -142,10 +142,18 @@ int main()
         // DRIVE squashes loud peaks and lifts quiet tails, without going wild
         p.gritType = 0; p.grit = 10;
         auto quiet = run (p, -30, 500).peakDb, loud = run (p, 0, 500).peakDb;
-        check (quiet > -30 && quiet < -18, "DRIVE 10 lifts quiet tails (at most 12 dB)", quiet, -18);
+        check (quiet > -24 && quiet < -10, "DRIVE 10 lifts quiet tails hard (6-20 dB)", quiet, -16);
         check (loud < -4, "DRIVE 10 flattens a 0 dBFS peak", loud, -4);
         p.gritType = 1; auto fq = run (p, -30, 500).peakDb;
-        check (fq > -30 && fq < -16, "FUZZ 10 lifts quiet tails (at most 14 dB)", fq, -16);
+        check (fq > -24 && fq < -10, "FUZZ 10 lifts quiet tails hard (6-20 dB)", fq, -15);
+        // CRUSH's whisper between hits: quiet signal is crushed exactly as before (values from the release you liked)
+        p.gritType = 2; p.grit = 10;
+        auto w26 = run (p, -26, 500);
+        check (std::abs (rmsDb (w26.out) + 3.01 - -24.19) < 0.1, "CRUSH whisper unchanged: -26 dBFS level", rmsDb (w26.out) + 3.01, -24.19);
+        check (std::abs (dirt (w26.out, 500) - 41.9) < 0.5, "CRUSH whisper unchanged: -26 dBFS dirt %", dirt (w26.out, 500), 41.9);
+        // a mid setting stays moderate: DRIVE 3 is still gentle
+        p.gritType = 0; p.grit = 3;
+        check (dirt (run (p, -14, 500).out, 500) < 8, "DRIVE 3 stays gentle (dirt %)", dirt (run (p, -14, 500).out, 500), 8);
         // FUZZ's fizz is rolled off: 2nd harmonic of a 7 kHz tone is far below that of a 500 Hz one
         p.gritType = 1; p.grit = 6;
         auto lo = run (p, -14, 500), hi = run (p, -14, 7000);

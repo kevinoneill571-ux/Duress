@@ -23,15 +23,16 @@ const THRESH = -14;                 // dBFS after the Input gain (fixed, like th
 
 const db2lin = d => Math.pow(10, d / 20);
 const knobDb = k => (k <= 0 ? -Infinity : 6 * (k - 5)); // 5 = unity, 10 = +30 dB, 0 = off
-// GRIT types (same as Source/DuressDSP.h): 0 DRIVE up to +24 dB, 1 FUZZ up to +30 dB, 2 CRUSH up to +8 dB then bits/rate down
-const gritDriveDb = (k, t) => (t === 1 ? 3.0 : t === 2 ? 0.8 : 2.4) * k;
+// GRIT types (same as Source/DuressDSP.h): 0 DRIVE up to +36 dB, 1 FUZZ up to +45 dB (curve (k/10)^1.3),
+// 2 CRUSH up to +8 dB then bits/rate down, loud hits crushed harder than the quiet "whisper" between them
+const gritDriveDb = (k, t) => t === 2 ? 0.8 * k : (t === 1 ? 45 : 36) * Math.pow(Math.max(0, k) / 10, 1.3);
 const fuzzClip = v => v / Math.pow(1 + Math.pow(Math.abs(v), 4), 0.25);
-const gritShape = (u, t) => t === 1 ? fuzzClip(u + 0.35) - fuzzClip(0.35)
+const gritShape = (u, t, k = 0) => t === 1 ? fuzzClip(u + 0.35 + 0.025 * k) - fuzzClip(0.35 + 0.025 * k)
   : Math.tanh(1.6 * (Math.tanh(u + 0.25) - Math.tanh(0.25))) / 1.6;
 // make-up keeping a -14 dBFS sine at the same RMS, tabulated over the knob
 const GRIT_MAKEUP = [0, 1, 2].map(t => Array.from({ length: 201 }, (_, i) => {
   const d = db2lin(gritDriveDb(i / 20, t)), N = 64, ys = []; let eIn = 0, mean = 0, eOut = 0;
-  for (let j = 0; j < N; j++) { const x = 0.2 * Math.sin(2 * Math.PI * (j + 0.5) / N); ys.push(gritShape(d * x, t)); mean += ys[j] / N; eIn += x * x; }
+  for (let j = 0; j < N; j++) { const x = 0.2 * Math.sin(2 * Math.PI * (j + 0.5) / N); ys.push(gritShape(d * x, t, i / 20)); mean += ys[j] / N; eIn += x * x; }
   for (const y of ys) eOut += (y - mean) ** 2;
   return Math.sqrt(eIn / Math.max(1e-18, eOut));
 }));
@@ -61,7 +62,7 @@ class DuressProcessor extends AudioWorkletProcessor {
     this.p = { input: 5, attack: 5, release: 5, output: 5, ratio: 3, hp: false, band: false, link: true,
                dist: 0 /* 0 none, 2, 3 */, audioHp: false, active: true, grit: 0, gritType: 0, mix: 10 /* 0–10 = 0–100 % */ };
     this.ch = [0, 1].map(() => ({ dHp: newState(), dBand: newState(), aHp: newState(),
-      env: 0, slow: 0, dcx: 0, dcy: 0, glp: 0, gdcx: 0, gdcy: 0, ph: 0, held: 0 }));
+      env: 0, slow: 0, dcx: 0, dcy: 0, glp: 0, gdcx: 0, gdcy: 0, ph: 0, held: 0, cenv: 0 }));
     this.gGrit = 0; this.wm = 1;
     this.gIn = 1; this.gOut = 1;
     this.meterGr = 0; this.meterOut = 0; this.meterIn = 0; this.count = 0;
@@ -85,7 +86,8 @@ class DuressProcessor extends AudioWorkletProcessor {
     this.inT = db2lin(knobDb(p.input)); this.outT = db2lin(knobDb(p.output));
     this.aDc = 1 - Math.exp(-2 * Math.PI * 8 / fs);
     this.gType = Math.max(0, Math.min(2, p.gritType | 0));
-    this.aGritLp = 1 - Math.exp(-2 * Math.PI * [10000, 6500, 16000][this.gType] / fs);
+    this.aCrushAtk = tc(0.001); this.aCrushRel = tc(0.06);
+    this.aGritLp = 1 - Math.exp(-2 * Math.PI * [12000, 8000, 16000][this.gType] / fs);
     this.gritT = Math.max(0, Math.min(10, p.grit)); this.mixT = Math.max(0, Math.min(10, p.mix)) / 10;
     this.aG = tc(0.02);
   }
@@ -141,11 +143,13 @@ class DuressProcessor extends AudioWorkletProcessor {
           const hp = y - st.dcx + (1 - this.aDc) * st.dcy; st.dcx = y; st.dcy = hp; y = hp;
         }
         if (this.gGrit > 1e-4) { // GRIT: level-matched at the working level; only its added harmonics are low-passed
-          let sat = gritShape(gd * y, gt) * gm;
+          let sat = gritShape(gd * y, gt, this.gGrit) * gm;
           if (gt === 2) { // CRUSH: 16 -> 5 bits, sample rate down to 1/8, sample and hold
-            const hold = Math.pow(8, ga), q = Math.pow(2, 15 - 11 * ga);
+            const lvl = Math.abs(sat); st.cenv += (lvl - st.cenv) * (lvl > st.cenv ? this.aCrushAtk : this.aCrushRel);
+            const hit = Math.min(1, Math.max(0, (st.cenv - 0.07) / 0.13)); // hits lose up to 2.5 more bits; the whisper keeps its steps
+            const hold = Math.pow(8, ga), q = Math.pow(2, 15 - 11 * ga - 2.5 * ga * ga * hit);
             if ((st.ph += 1) >= hold) { st.ph -= hold; st.held = Math.round(sat * q) / q; }
-            sat = st.held;
+            sat = st.held * (1 - 0.14 * ga * ga * hit);
           }
           st.glp += ((sat - y) - st.glp) * this.aGritLp;
           const yy = y + gw * st.glp, hp = yy - st.gdcx + (1 - this.aDc) * st.gdcy; st.gdcx = yy; st.gdcy = hp; y = hp;

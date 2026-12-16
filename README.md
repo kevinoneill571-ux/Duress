@@ -27,10 +27,10 @@ The colour stage runs 2x oversampled, so the plug-in reports 63 samples of laten
 - **DET** button: HP (100 Hz sidechain high-pass) · BAND (+6 dB at 6.8 kHz in the sidechain, for de-essing) · LINK (stereo link), in every combination.
 - **AUDIO** button: DIST 2 (even harmonics, tube-like) · DIST 3 (odd harmonics, tape-like) · HP (80 Hz audio high-pass), and HP with either Dist.
 - **Grit** 0–10 and its **TYPE** button (output section): dirt for drums, from a little to a lot. 0 = completely clean.
-  - **DRIVE**: two-stage tube-style overdrive, up to +24 dB.
-  - **FUZZ**: hard, asymmetric clipping, up to +30 dB, its fizz rolled off above ~6.5 kHz.
-  - **CRUSH**: sampler-style lo-fi: a little drive, then bit depth down to 5 bits and sample rate down to 1/8 (6 kHz at 48 kHz).
-  Every type is level-matched by RMS at the compressor's working level (-14 dBFS), so turning it up adds dirt rather than volume; quiet tails (room, ghost notes) come up as it drives harder.
+  - **DRIVE**: two-stage tube-style overdrive, up to +36 dB. Gentle low down, fully squared off at 10.
+  - **FUZZ**: hard, asymmetric clipping, up to +45 dB, more lopsided and sputtery as it turns up; its fizz rolled off above ~8 kHz.
+  - **CRUSH**: sampler-style lo-fi: a little drive, then bit depth down to 5 bits and sample rate down to 1/8 (6 kHz at 48 kHz). Loud hits lose up to 2.5 bits more; the quiet signal between hits keeps its own steps, which gives the "whisper" between hits (a test pins it).
+  Every type is level-matched by RMS at the compressor's working level (-14 dBFS), so turning it up adds dirt rather than volume. DRIVE and FUZZ follow a curve, moderate through the middle and heavy at the top: at 10 quiet tails (room, ghost notes) come up 15+ dB.
 - **Mix** 0–100 %: parallel ("New York") compression against the latency-matched dry signal.
 - **Output** 0–10, **IN** (hard-wire bypass).
 - **Presets** (plug-in): Drum Bus (the default), Kick Punch, Snare Crack, Room Smash, Parallel Smash, Overheads Tame, Brit Crush, Dirty Break (Crush).
